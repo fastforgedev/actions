@@ -21,6 +21,18 @@ inputs:
       GitHub token used to look up the latest release. Defaults to the token of
       this workflow run, which avoids the anonymous GitHub API rate limit.
     required: false
+  crossxcodebuild:
+    description: >-
+      Set to `true` to also install `crossxcodebuild` from `crossswift/crossswift`
+      GitHub Releases into `install-dir`.
+    required: false
+    default: "false"
+  crossxcodebuild-version:
+    description: >-
+      Version of `crossxcodebuild` to install (e.g. `0.0.1` or `v0.0.1`).
+      Setting this input automatically installs `crossxcodebuild`. Defaults to
+      the latest release when `crossxcodebuild` is `true`.
+    required: false
 
 outputs:
   version:
@@ -29,6 +41,9 @@ outputs:
   path:
     description: The directory the `fastforge` binary was installed into.
     value: ${{ steps.version.outputs.path }}
+  crossxcodebuild-version:
+    description: The installed CrossXcodeBuild version, when enabled.
+    value: ${{ steps.version.outputs.crossxcodebuild-version }}
 
 runs:
   using: composite
@@ -95,9 +110,177 @@ runs:
 
         $installDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+    - name: Install CrossXcodeBuild
+      if: >-
+        runner.os != 'Windows' &&
+        (inputs.crossxcodebuild == 'true' || inputs.crossxcodebuild-version != '')
+      shell: bash
+      env:
+        CROSSXCODEBUILD_VERSION: ${{ inputs.crossxcodebuild-version }}
+        FASTFORGE_INSTALL_DIR: ${{ inputs.install-dir }}
+        GITHUB_TOKEN: ${{ inputs.token || github.token }}
+      run: |
+        set -euo pipefail
+
+        install_dir="${FASTFORGE_INSTALL_DIR:-$HOME/.local/bin}"
+        repo="crossswift/crossswift"
+
+        os="$(uname -s)"
+        arch="$(uname -m)"
+        case "$os:$arch" in
+          Darwin:arm64|Darwin:x86_64)
+            asset="crossxcodebuild-macos-universal.tar.gz"
+            ;;
+          Linux:x86_64|Linux:amd64)
+            asset="crossxcodebuild-linux-x86_64.tar.gz"
+            ;;
+          *)
+            echo "::error::No prebuilt crossxcodebuild release asset is available for ${os}/${arch}."
+            exit 1
+            ;;
+        esac
+
+        curl_auth=()
+        if [ -n "${GITHUB_TOKEN:-}" ]; then
+          curl_auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        fi
+
+        raw_version="${CROSSXCODEBUILD_VERSION:-}"
+        if [ -z "$raw_version" ] || [ "$raw_version" = "latest" ]; then
+          tag="$(curl -fsSL "${curl_auth[@]}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${repo}/releases/latest" | jq -r '.tag_name')"
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "::error::Could not determine latest crossxcodebuild release from ${repo}."
+            exit 1
+          fi
+        else
+          case "$raw_version" in
+            v*) tag="$raw_version" ;;
+            *) tag="v${raw_version}" ;;
+          esac
+        fi
+
+        tmpdir="$(mktemp -d)"
+        trap 'rm -rf "$tmpdir"' EXIT
+
+        base_url="https://github.com/${repo}/releases/download/${tag}"
+        curl -fsSL "${curl_auth[@]}" "${base_url}/SHA256SUMS.txt" -o "${tmpdir}/SHA256SUMS.txt"
+        curl -fsSL "${curl_auth[@]}" "${base_url}/${asset}" -o "${tmpdir}/${asset}"
+
+        expected_sha="$(awk -v file="$asset" '{
+          name = $2; sub(/^\*/, "", name);
+          if (name == file) { print tolower($1); exit }
+        }' "${tmpdir}/SHA256SUMS.txt")"
+        if [ -z "$expected_sha" ]; then
+          echo "::error::SHA256SUMS.txt for ${repo} ${tag} does not list ${asset}."
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual_sha="$(sha256sum "${tmpdir}/${asset}" | awk '{print tolower($1)}')"
+        else
+          actual_sha="$(shasum -a 256 "${tmpdir}/${asset}" | awk '{print tolower($1)}')"
+        fi
+
+        if [ "$actual_sha" != "$expected_sha" ]; then
+          echo "::error::SHA-256 mismatch for ${asset}: expected ${expected_sha}, got ${actual_sha}."
+          exit 1
+        fi
+
+        mkdir -p "${tmpdir}/extract" "$install_dir"
+        tar -xzf "${tmpdir}/${asset}" -C "${tmpdir}/extract"
+        bin_path="$(find "${tmpdir}/extract" -type f -name crossxcodebuild | head -n1)"
+        if [ -z "$bin_path" ]; then
+          echo "::error::Archive ${asset} did not contain crossxcodebuild."
+          exit 1
+        fi
+        install -m 755 "$bin_path" "${install_dir}/crossxcodebuild"
+
+    - name: Install CrossXcodeBuild
+      if: >-
+        runner.os == 'Windows' &&
+        (inputs.crossxcodebuild == 'true' || inputs.crossxcodebuild-version != '')
+      shell: pwsh
+      env:
+        CROSSXCODEBUILD_VERSION: ${{ inputs.crossxcodebuild-version }}
+        FASTFORGE_INSTALL_DIR: ${{ inputs.install-dir }}
+        GITHUB_TOKEN: ${{ inputs.token || github.token }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+
+        $installDir = $env:FASTFORGE_INSTALL_DIR
+        if ([string]::IsNullOrWhiteSpace($installDir)) {
+          $installDir = Join-Path $env:LOCALAPPDATA 'fastforge\bin'
+        }
+        $repo = 'crossswift/crossswift'
+        $asset = 'crossxcodebuild-windows-x86_64.zip'
+
+        $headers = @{ 'User-Agent' = 'fastforge-actions' }
+        if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+          $headers['Authorization'] = "Bearer $($env:GITHUB_TOKEN)"
+        }
+
+        $rawVersion = $env:CROSSXCODEBUILD_VERSION
+        if ([string]::IsNullOrWhiteSpace($rawVersion) -or $rawVersion -eq 'latest') {
+          $apiHeaders = $headers.Clone()
+          $apiHeaders['Accept'] = 'application/vnd.github+json'
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $apiHeaders
+          $tag = $release.tag_name
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Could not determine latest crossxcodebuild release from $repo."
+          }
+        } elseif ($rawVersion.StartsWith('v')) {
+          $tag = $rawVersion
+        } else {
+          $tag = "v$rawVersion"
+        }
+
+        $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("crossxcodebuild-" + [System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        try {
+          $baseUrl = "https://github.com/$repo/releases/download/$tag"
+          $sumsPath = Join-Path $tmpDir 'SHA256SUMS.txt'
+          $archivePath = Join-Path $tmpDir $asset
+          Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/SHA256SUMS.txt" -Headers $headers -OutFile $sumsPath
+          Invoke-WebRequest -UseBasicParsing -Uri "$baseUrl/$asset" -Headers $headers -OutFile $archivePath
+
+          $expectedSha = $null
+          foreach ($line in Get-Content $sumsPath) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+              if ($Matches[2] -eq $asset) {
+                $expectedSha = $Matches[1].ToLowerInvariant()
+                break
+              }
+            }
+          }
+          if (-not $expectedSha) {
+            throw "SHA256SUMS.txt for $repo $tag does not list $asset."
+          }
+
+          $actualSha = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "SHA-256 mismatch for ${asset}: expected $expectedSha, got $actualSha."
+          }
+
+          $extractDir = Join-Path $tmpDir 'extract'
+          Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+          $bin = Get-ChildItem -Path $extractDir -Recurse -Filter 'crossxcodebuild.exe' | Select-Object -First 1
+          if (-not $bin) {
+            throw "Archive $asset did not contain crossxcodebuild.exe."
+          }
+
+          New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+          Copy-Item -Path $bin.FullName -Destination (Join-Path $installDir 'crossxcodebuild.exe') -Force
+        } finally {
+          Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
     - name: Show the installed version
       id: version
       shell: bash
+      env:
+        INSTALL_CROSSXCODEBUILD: ${{ inputs.crossxcodebuild }}
+        CROSSXCODEBUILD_VERSION: ${{ inputs.crossxcodebuild-version }}
       run: |
         set -euo pipefail
 
@@ -107,3 +290,11 @@ runs:
         printf '%s\n' "$version"
         printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
         printf 'path=%s\n' "$install_dir" >> "$GITHUB_OUTPUT"
+
+        if [ "$INSTALL_CROSSXCODEBUILD" = "true" ] || [ -n "$CROSSXCODEBUILD_VERSION" ]; then
+          cxb_version="$(crossxcodebuild -version | head -n1 | tr -d '\r')"
+          printf '%s\n' "$cxb_version"
+          printf 'crossxcodebuild-version=%s\n' "$cxb_version" >> "$GITHUB_OUTPUT"
+        else
+          printf 'crossxcodebuild-version=\n' >> "$GITHUB_OUTPUT"
+        fi

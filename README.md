@@ -53,16 +53,19 @@ jobs:
 
 ## `fastforgedev/actions/setup`
 
-| Input               | Description                                                                                         |
-| ------------------- | --------------------------------------------------------------------------------------------------- |
-| `fastforge-version` | Version to install, without a leading `v`. Defaults to the latest release for the runner platform.   |
-| `install-dir`       | Where to install the binary. Defaults to `$HOME/.local/bin` (macOS/Linux) or `%LOCALAPPDATA%\fastforge\bin` (Windows). |
-| `token`             | GitHub token used to look up the latest release. Defaults to the workflow token.                     |
+| Input                     | Description                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------- |
+| `fastforge-version`       | Version to install, without a leading `v`. Defaults to the latest release for the runner platform.  |
+| `install-dir`             | Where to install binaries. Defaults to `$HOME/.local/bin` (macOS/Linux) or `%LOCALAPPDATA%\fastforge\bin` (Windows). |
+| `token`                   | GitHub token used to look up the latest release. Defaults to the workflow token.                    |
+| `crossxcodebuild`         | Set to `true` to also install `crossxcodebuild` from [`crossswift/crossswift`](https://github.com/crossswift/crossswift/releases) (verified with `SHA256SUMS.txt`). |
+| `crossxcodebuild-version` | Specific `crossxcodebuild` version to install (e.g. `0.0.1` or `v0.0.1`). Implies `crossxcodebuild: true`. |
 
-| Output    | Description                              |
-| --------- | ---------------------------------------- |
-| `version` | The installed Fastforge version.         |
-| `path`    | The directory the binary was installed into. |
+| Output                    | Description                                                      |
+| ------------------------- | ---------------------------------------------------------------- |
+| `version`                 | The installed Fastforge version.                                 |
+| `path`                    | The directory the binaries were installed into.                  |
+| `crossxcodebuild-version` | The installed `crossxcodebuild` version, when enabled.           |
 
 ## `fastforgedev/actions/package`
 
