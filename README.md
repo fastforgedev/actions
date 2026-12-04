@@ -87,8 +87,14 @@ platform shares a single `flutter build`.
 | `build-target-platform`      | The `--target-platform` passed to `flutter build`.                                    |
 | `build-export-options-plist` | The `--export-options-plist` passed to `flutter build`.                               |
 | `flutter-build-args`         | Extra `flutter build` arguments, comma separated, for example `verbose,obfuscate`.     |
+| `build-args`                 | Generic builder arguments, comma separated (e.g. `project=App.xcodeproj,scheme=App,configuration=Release`). |
+| `build-name`                 | Marketing version override (e.g. `1.2.3`), forwarded as `--build-name`.                |
+| `build-number`               | Build number override (e.g. `42`), forwarded as `--build-number`.                      |
+| `build-settings`             | JSON object of Xcode / CrossXcodeBuild build settings, forwarded as repeatable `--build-setting KEY=VALUE` flags. |
 | `dart-define`                | JSON object of `--dart-define` values, for example `{"APP_ENV":"production"}`.         |
 | `hook-pre` / `hook-post`     | Shell commands around the packaging step, with `BUILD_OUTPUT_DIRECTORY`, `OUTPUT_DIRECTORY`, … in their environment. |
+
+On Windows runners, when `platform` is `windows` and `target` includes `exe`, the action automatically installs Inno Setup 6 (`ISCC.exe`) via Chocolatey if it is not already present.
 
 | Output             | Description                                                                |
 | ------------------ | -------------------------------------------------------------------------- |
