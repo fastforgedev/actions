@@ -7,6 +7,8 @@ This repository stores the GitHub Actions for the [Fastforge](https://github.com
 1. [fastforgedev/actions/setup](setup/action.yml) - Setup the Fastforge environment for your app.
 2. [fastforgedev/actions/package](package/action.yml) - Package your app into OS-specific bundles.
 3. [fastforgedev/actions/publish](publish/action.yml) - Publish your app into popular testing or distribution platforms.
+4. [fastforgedev/actions/upload-artifact](upload-artifact/action.yml) - Upload build artifacts to S3-compatible object storage (drop-in replacement for `actions/upload-artifact@v4`).
+5. [fastforgedev/actions/download-artifact](download-artifact/action.yml) - Download build artifacts from S3-compatible object storage (drop-in replacement for `actions/download-artifact@v4`).
 
 The actions drive the standalone `fastforge` binary. `setup` downloads it from
 the [Fastforge releases](https://github.com/fastforgedev/fastforge/releases) —
@@ -140,6 +142,109 @@ Credentials always come from the environment of the step, never from inputs:
 | `pgyer`                     | `PGYER_API_KEY`                                        |
 | `playstore`                 | `PLAYSTORE_CREDENTIALS` (path to a service account JSON) |
 | `s3`, `minio`, `qiniu`, `oss`, `cos` | `S3_*`, `MINIO_*`, `QINIU_*`, `OSS_*`, `COS_*` |
+
+## `fastforgedev/actions/upload-artifact`
+
+Drop-in replacement for `actions/upload-artifact@v4` backed by any S3-compatible object store (AWS S3, Cloudflare R2, MinIO, Alibaba Cloud OSS, Tencent Cloud COS, Backblaze B2, etc.). All `with:` inputs and outputs match `actions/upload-artifact@v4`; S3 configuration is supplied via environment variables.
+
+| Input                  | Default    | Description                                                                                                                   |
+| ---------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `name`                 | `artifact` | Artifact name.                                                                                                                |
+| `path`                 | *(required)* | File, directory, or glob pattern to upload. Supports multiple lines and `!` exclusion patterns.                             |
+| `if-no-files-found`    | `warn`     | Behavior when no files match: `warn`, `error`, or `ignore`.                                                                   |
+| `retention-days`       | `""`       | Stored as `x-amz-meta-retention-days` metadata; configure S3 bucket lifecycle rules for actual expiration.                    |
+| `compression-level`    | `6`        | Zip compression level (`0` for Stored / no compression, `1`–`9` for Deflate).                                                 |
+| `overwrite`            | `false`    | If `true`, overwrite an existing artifact with the same name; if `false`, fail on conflict.                                   |
+| `include-hidden-files` | `false`    | If `true`, include hidden files and directories (leading `.`).                                                                |
+
+| Output            | Description                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| `artifact-id`     | Unique identifier for the uploaded artifact (the S3 object key).                            |
+| `artifact-url`    | Download URL for the uploaded artifact (uses `S3_PUBLIC_BASE_URL` when configured).         |
+| `artifact-digest` | SHA-256 digest of the uploaded `.zip` archive (`sha256:<hex>`).                             |
+
+## `fastforgedev/actions/download-artifact`
+
+Drop-in replacement for `actions/download-artifact@v4` backed by S3-compatible object storage.
+
+| Input            | Default                    | Description                                                                                                          |
+| ---------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `name`           | `""`                       | Name of the artifact to download. When omitted, all artifacts for the run are downloaded.                            |
+| `path`           | `.`                        | Destination directory for extracted files.                                                                           |
+| `pattern`        | `""`                       | Glob pattern matching artifact names to download (ignored when `name` is set).                                       |
+| `merge-multiple` | `false`                    | When downloading multiple artifacts, extract them into `path` directly (`true`) instead of `<path>/<name>/` (`false`). |
+| `github-token`   | `""`                       | Kept for compatibility with `actions/download-artifact@v4`; ignored in S3 mode.                                      |
+| `repository`     | `${{ github.repository }}` | Repository (`owner/repo`) scope to download from.                                                                    |
+| `run-id`         | `${{ github.run_id }}`     | Workflow run ID scope to download from.                                                                              |
+
+| Output          | Description                                      |
+| --------------- | ------------------------------------------------ |
+| `download-path` | Absolute path where the artifact(s) were extracted. |
+
+### S3 Environment Variables
+
+Both `upload-artifact` and `download-artifact` read S3 settings from the step environment so `with:` stays 100% compatible with the official GitHub actions. Dedicated `FASTFORGE_ARTIFACT_S3_*` variables take precedence over generic `S3_*` / `AWS_*` variables, allowing artifact storage to use a separate bucket or prefix from `fastforge publish`:
+
+| Setting         | Environment Variable Precedence (high → low)                                                  | Default               | Required |
+| --------------- | --------------------------------------------------------------------------------------------- | --------------------- | -------- |
+| Endpoint        | `FASTFORGE_ARTIFACT_S3_ENDPOINT` → `S3_ENDPOINT` → `AWS_ENDPOINT_URL_S3` → `AWS_ENDPOINT_URL` | —                     | Yes      |
+| Bucket          | `FASTFORGE_ARTIFACT_S3_BUCKET` → `S3_BUCKET`                                                  | —                     | Yes      |
+| Region          | `FASTFORGE_ARTIFACT_S3_REGION` → `S3_REGION` → `AWS_REGION`                                   | `us-east-1`           | No       |
+| Access Key      | `FASTFORGE_ARTIFACT_S3_ACCESS_KEY` → `S3_ACCESS_KEY` → `AWS_ACCESS_KEY_ID`                    | —                     | Yes      |
+| Secret Key      | `FASTFORGE_ARTIFACT_S3_SECRET_KEY` → `S3_SECRET_KEY` → `AWS_SECRET_ACCESS_KEY`                | —                     | Yes      |
+| Session Token   | `FASTFORGE_ARTIFACT_S3_SESSION_TOKEN` → `AWS_SESSION_TOKEN`                                   | —                     | No       |
+| Key Prefix      | `FASTFORGE_ARTIFACT_S3_KEY_PREFIX` → `S3_KEY_PREFIX`                                          | `artifacts`           | No       |
+| Path Style      | `FASTFORGE_ARTIFACT_S3_FORCE_PATH_STYLE` → `S3_FORCE_PATH_STYLE`                              | `true`                | No       |
+| Public Base URL | `FASTFORGE_ARTIFACT_S3_PUBLIC_BASE_URL` → `S3_PUBLIC_BASE_URL`                                | Object URL fallback   | No       |
+
+Objects are stored at `[<key_prefix>/]<repository>/<run_id>/<name>.zip` (or `[<key_prefix>/]<FASTFORGE_ARTIFACT_SCOPE>/<name>.zip` when `FASTFORGE_ARTIFACT_SCOPE` is set).
+
+### Migrating from `actions/upload-artifact@v4` / `actions/download-artifact@v4`
+
+Configure the S3 environment variables once at the workflow or job level, ensure `fastforgedev/actions/setup` has run in the job, and swap `uses:`:
+
+```yaml
+env:
+  S3_ENDPOINT: ${{ vars.ARTIFACT_S3_ENDPOINT }}
+  S3_BUCKET: ${{ vars.ARTIFACT_S3_BUCKET }}
+  S3_REGION: ${{ vars.ARTIFACT_S3_REGION }}
+  S3_ACCESS_KEY: ${{ secrets.ARTIFACT_S3_ACCESS_KEY }}
+  S3_SECRET_KEY: ${{ secrets.ARTIFACT_S3_SECRET_KEY }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fastforgedev/actions/setup@main
+
+      - name: Package
+        uses: fastforgedev/actions/package@main
+        with:
+          platform: macos
+          target: dmg
+
+      - name: Upload Artifact
+        uses: fastforgedev/actions/upload-artifact@main
+        with:
+          name: macos-dmg
+          path: |
+            dist/
+            !dist/**/*.dSYM
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: fastforgedev/actions/setup@main
+
+      - name: Download Artifacts
+        uses: fastforgedev/actions/download-artifact@main
+        with:
+          pattern: macos-*
+          path: artifacts
+          merge-multiple: true
+```
 
 ## Troubleshooting
 
